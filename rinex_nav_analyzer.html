@@ -1,0 +1,908 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (c) 2025 Allystar Technology Co., Ltd. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RINEX NAV Analyzer (No-build)</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2212%22 fill=%22%230ea5e9%22/%3E%3Ctext x=%2250%25%22 y=%2260%25%22 text-anchor=%22middle%22 font-family=%22Segoe%20UI,Roboto,Arial,sans-serif%22 font-size=%2228%22 font-weight=%22700%22 fill=%22white%22%3ENAV%3C/text%3E%3C/svg%3E" />
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; padding: 16px; }
+      h1 { margin: 0 0 8px; font-size: 20px; }
+      .muted { color: #666; font-size: 12px; }
+      .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; background: #fff; }
+      .warning { background: #fdecea; border: 1px solid #f5c2c7; color: #842029; padding: 12px; border-radius: 8px; margin: 12px 0; }
+      .controls { display: grid; grid-template-columns: 1fr; gap: 12px; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      .summary { display: flex; gap: 12px; flex-wrap: wrap; }
+      .summary .card { min-width: 160px; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+      button { padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      select, input[type="checkbox"] { cursor: pointer; }
+      label { font-size: 13px; color: #333; }
+      progress { width: 240px; height: 16px; }
+      .chart { position: relative; width: 100%; height: 240px; }
+      .param-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 12px; max-height: 480px; overflow: auto; padding: 8px; border: 1px solid #eee; border-radius: 8px; }
+    </style>
+    <script>
+      // Load Chart.js (prefer local vendor, fallback to CDN)
+      (function loadChartJs() {
+        const ready = new Promise((resolve) => {
+          const local = document.createElement('script');
+          local.src = 'vendor/chart.umd.min.js';
+          local.onload = resolve;
+          local.onerror = function() {
+            const cdn = document.createElement('script');
+            cdn.src = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
+            cdn.onload = resolve;
+            document.head.appendChild(cdn);
+          };
+          document.head.appendChild(local);
+        });
+        window.__chartJsReady = ready;
+      })();
+    </script>
+  </head>
+  <body>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+      <h1 data-i18n="app.title" style="margin: 0;">RINEX Navigation Analyzer</h1>
+    </div>
+    
+    <div class="muted" data-i18n="subtext">All analysis runs locally in your browser. No uploads. Support RINEX v3 or above format.</div>
+    <div id="versionInfo" class="muted"></div>
+
+    <div class="card" style="margin-top:12px;">
+      <div class="row">
+        <input id="file" type="file" accept=".nav,.rnx,.rnxnav,.txt,.dat,.gz,.Z" />
+        <div id="fileName" class="muted" style="margin-top:4px; overflow-wrap:anywhere;"></div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <progress id="progress" value="0" max="1" hidden></progress>
+        <span id="progressLabel" class="muted"></span>
+        <span id="progressTime" class="muted"></span>
+        <button id="cancel" hidden data-i18n="action.cancel">Cancel</button>
+      </div>
+    </div>
+
+    <div id="results" hidden>
+      <div class="summary" style="margin-top:12px;">
+        <div class="card">
+          <div class="muted" data-i18n="summary.sats"># Satellites</div>
+          <div id="numSats" style="font-weight:600; font-size:20px;">—</div>
+        </div>
+        <div class="card">
+          <div class="muted" data-i18n="summary.epochs"># Epochs (selected)</div>
+          <div id="numEpochs" style="font-weight:600; font-size:20px;">—</div>
+        </div>
+        <div class="card">
+          <div class="muted" data-i18n="summary.timerange">Time Range</div>
+          <div id="timeRange" style="font-weight:600; font-size:14px;">—</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <div style="font-weight:600; margin-bottom:6px;" data-i18n="section.sto">System Time Offsets (STO)</div>
+        <div id="stoSection" class="muted">—</div>
+      </div>
+
+      <div class="controls" style="margin-top:12px;">
+        <div class="card">
+          <div style="font-weight:600; margin-bottom:6px;" data-i18n="section.sat">Satellite</div>
+          <div class="row">
+            <label for="satSelect" class="muted" data-i18n="label.satellite">PRN:</label>
+            <select id="satSelect"></select>
+            <button id="plotBtn" data-i18n="action.plot">Plot</button>
+          </div>
+          <div class="muted" id="satMeta" style="margin-top:6px;"></div>
+        </div>
+        <div class="card">
+          <div style="font-weight:600; margin-bottom:6px;" data-i18n="section.params">Parameters</div>
+          <div class="row" style="margin-bottom:6px;">
+            <button id="selectAllParams" data-i18n="action.selectAll">Select all</button>
+            <button id="deselectAllParams" data-i18n="action.deselectAll">Deselect all</button>
+          </div>
+          <div class="param-list" id="paramList"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <div class="row" style="justify-content: space-between;">
+          <div style="font-weight:600;" data-i18n="section.charts">Parameter Charts</div>
+          <div class="row">
+            <button id="exportReport" data-i18n="exports.reportHtml">Export report (HTML)</button>
+          </div>
+        </div>
+        <div id="charts" class="grid" style="margin-top:8px;"></div>
+      </div>
+
+      
+    </div>
+`
+    <script>
+      // ---- i18n ----
+      const I18N = {
+        'app.title': 'RINEX Navigation Analyzer',
+        'subtext': 'All analysis runs locally in your browser. No uploads. Support RINEX v3 or above format',
+        'summary.sats': '# Satellites',
+        'summary.epochs': '# Epochs (selected)',
+        'summary.timerange': 'Time Range',
+        'section.sat': 'Satellite',
+        'section.params': 'Parameters',
+        'section.charts': 'Parameter Charts',
+        'section.sto': 'System Time Offsets (STO)',
+        'label.satellite': 'PRN:',
+        'label.type': 'Type:',
+        'label.paramFilter': 'Filter:',
+        'action.cancel': 'Cancel',
+        'action.plot': 'Plot',
+        'action.selectAll': 'Select all',
+        'action.deselectAll': 'Deselect all',
+        'status.starting': 'Starting…',
+        'status.fileReadError': 'File read error',
+        'status.canceled': 'Canceled',
+        'exports.reportHtml': 'Export report (HTML)',
+        'version.prefix': 'Version:'
+      };
+      const HTML_LANG = 'en';
+      document.documentElement.setAttribute('lang', 'en');
+      function t(key){ const v = I18N[key]; return v != null ? v : key; }
+      function applyI18nStatic(){
+        document.querySelectorAll('[data-i18n]').forEach(el => { const k = el.getAttribute('data-i18n'); if (k) el.textContent = t(k); });
+        try { document.title = t('app.title'); } catch(e){}
+      }
+      applyI18nStatic();
+      (function showVersionInfo(){ const v = document.getElementById('versionInfo'); if (!v) return; v.textContent = `${t('version.prefix')} V0.5.0`; v.title = 'Version V0.5.0'; })();
+
+      // ---- Elements ----
+      const fileInput = document.getElementById('file');
+      const fileNameEl = document.getElementById('fileName');
+      const progress = document.getElementById('progress');
+      const progressLabel = document.getElementById('progressLabel');
+      const progressTime = document.getElementById('progressTime');
+      const cancelBtn = document.getElementById('cancel');
+      const resultsEl = document.getElementById('results');
+      const numSatsEl = document.getElementById('numSats');
+      const numEpochsEl = document.getElementById('numEpochs');
+      const timeRangeEl = document.getElementById('timeRange');
+      const satSelect = document.getElementById('satSelect');
+      // Removed message type selector
+      const satMeta = document.getElementById('satMeta');
+      const paramListEl = document.getElementById('paramList');
+      const plotBtn = document.getElementById('plotBtn');
+      const chartsEl = document.getElementById('charts');
+      const exportReportBtn = document.getElementById('exportReport');
+      const selectAllParamsBtn = document.getElementById('selectAllParams');
+      const deselectAllParamsBtn = document.getElementById('deselectAllParams');
+      const stoSectionEl = document.getElementById('stoSection');
+      
+
+      // ---- Worker (inline) ----
+      const navWorkerCode = () => {
+        function sanitizeLine(line){ if (!line) return ''; return line.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]+/g, ''); }
+        function parseFloatSafe(s){ if (s == null) return undefined; const v = Number(String(s).replace(/D/gi,'E')); return Number.isFinite(v) ? v : undefined; }
+        function sliceFieldsFixedWidth(line, start, width, count){ const arr=[]; for (let i=0;i<count;i++){ const s = line.slice(start + i*width, start + (i+1)*width); arr.push(s.trim()); } return arr; }
+        function parseEpochFromFirstLine(line){
+          try {
+            // sat(0..2), then year month day hour min sec as ints/floats separated by spaces
+            const satId = line.slice(0,3).trim();
+            const rest = line.slice(3).replace(/D/gi,'E');
+            const toks = rest.trim().split(/\s+/);
+            if (toks.length < 9) return null;
+            const year = parseInt(toks[0],10);
+            const month = parseInt(toks[1],10);
+            const day = parseInt(toks[2],10);
+            const hour = parseInt(toks[3],10);
+            const minute = parseInt(toks[4],10);
+            const second = parseFloatSafe(toks[5]) || 0;
+            const a0 = parseFloatSafe(toks[6]);
+            const a1 = parseFloatSafe(toks[7]);
+            const a2 = parseFloatSafe(toks[8]);
+            const secInt = Math.floor(second);
+            const ms = Math.round((second - secInt) * 1000);
+            const epochMs = Date.UTC(year, (month||1)-1, day||1, hour||0, minute||0, secInt, ms);
+            const iso = new Date(epochMs).toISOString();
+            return { satId, epochMs, epochIso: iso, clock: { a0, a1, a2 } };
+          } catch (e) { return null; }
+        }
+        function parseNonGloBlock(lines, i){
+          // Expect 8 lines starting at i (first already parsed separately)
+          if (i + 7 >= lines.length) return null;
+          const values=[];
+          for (let k=1;k<=7;k++){
+            const ln = lines[i+k];
+            const fields = sliceFieldsFixedWidth(ln, 4, 19, 4).map(s=>parseFloatSafe(s));
+            values.push(...fields);
+          }
+          // 7*4 = 28 values
+          return values;
+        }
+        function parseGloBlock(lines, i){
+          if (i + 3 >= lines.length) return null;
+          // After line 1, 3 lines with X/Y/Z state
+          const values=[];
+          for (let k=1;k<=3;k++){
+            const ln = lines[i+k];
+            const fields = sliceFieldsFixedWidth(ln, 4, 19, 4).map(s=>parseFloatSafe(s));
+            values.push(...fields);
+          }
+          return values; // 12 values
+        }
+        function buildParamNamesForConstellation(letter){
+          if (letter === 'R') {
+            return { names: [
+              'X (km)', 'Xdot (km/s)', 'Xddot (km/s^2)', 'Health/Slot',
+              'Y (km)', 'Ydot (km/s)', 'Yddot (km/s^2)', 'Age/Info',
+              'Z (km)', 'Zdot (km/s)', 'Zddot (km/s^2)', 'Spare'
+            ], kind: 'GLO' };
+          }
+          return { names: [
+            // 28
+            'IODE','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+            'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+            'Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+            'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+            'IDOT (rad/s)','Codes/Data','Week','L2P/Data',
+            'SVAcc','SVHealth','TGD/BGD1 (s)','IODC/BGD2',
+            'TxTime (s)','Fit/S1','Spare2','Spare3'
+          ], kind: 'NAV' };
+        }
+        function checksumHeader(lines){
+          const meta = { rinexVersion: '', fileType: '', system: '', headerLines: 0 };
+          for (let i=0;i<lines.length;i++){
+            const ln = sanitizeLine(lines[i]);
+            if (!ln) continue;
+            if (ln.includes('RINEX VERSION / TYPE')){
+              meta.rinexVersion = ln.slice(0,9).trim();
+              meta.fileType = ln.slice(20,21).trim();
+              meta.system = ln.slice(40,60).trim();
+            }
+            if (ln.includes('END OF HEADER')){ meta.headerLines = i + 1; break; }
+          }
+          return meta;
+        }
+        function parseRnx4StoRecord(header, lines, startIdx, stoBySystem){
+          // Expect structure:
+          // > STO <SAT> <TAG>
+          // YYYY MM DD hh mm ss [PAIR]
+          // a0 a1 a2 a3
+          const ln = lines[startIdx] || '';
+          const tokens = ln.replace(/^>\s*/, '').trim().split(/\s+/);
+          const recType = tokens[0] || '';
+          if (recType !== 'STO') return { consumed: 1 };
+          const satId = tokens[1] || '';
+          const msgTypeRaw = tokens[2] || '';
+          // Next line: epoch
+          const l1 = lines[startIdx + 1] || '';
+          const tks = l1.trim().split(/\s+/);
+          if (tks.length < 6) return { consumed: 2 };
+          const year = parseInt(tks[0],10); const month = parseInt(tks[1],10); const day = parseInt(tks[2],10);
+          const hour = parseInt(tks[3],10); const minute = parseInt(tks[4],10); const second = parseFloatSafe(tks[5]) || 0;
+          const secInt = Math.floor(second); const ms = Math.round((second - secInt) * 1000);
+          const epochMs = Date.UTC(year, (month||1)-1, day||1, hour||0, minute||0, secInt, ms);
+          const epochIso = new Date(epochMs).toISOString();
+          // System correction meta after time fields (corr type / sbas id / utc id)
+          const metaTokens = tks.slice(6);
+          const corrType = metaTokens.length > 0 ? metaTokens[0] : '';
+          const idStr = metaTokens.length > 1 ? metaTokens.slice(1).join(' ') : '';
+          // Next line: coefficients
+          const l2 = lines[startIdx + 2] || '';
+          const numToks = l2.replace(/D/gi,'E').trim().split(/\s+/).map(parseFloatSafe).filter(v=>Number.isFinite(v));
+          const a0 = numToks[0]; const a1 = numToks[1]; const a2 = numToks[2]; const a3 = numToks[3];
+          const params = { 'a0 (s)': a0, 'a1 (s/s)': a1, 'a2 (s/s^2)': a2 };
+          if (Number.isFinite(a3)) params['a3 (s/s^3)'] = a3;
+          const systemLetter = (satId && satId[0]) ? satId[0].toUpperCase() : '';
+          const rec = { epochMs, epochIso, params, msgType: normalizeMsgType(msgTypeRaw), satId, system: systemLetter, corrType, id: idStr };
+          if (!stoBySystem.has(systemLetter)) stoBySystem.set(systemLetter, []);
+          stoBySystem.get(systemLetter).push(rec);
+          return { consumed: 3 };
+        }
+        function normalizeMsgType(t){ if(!t) return ''; t=String(t).trim().toUpperCase(); if(t==='CNV1') return 'CNAV1'; if(t==='CNV2') return 'CNAV2'; if(t==='CNV3') return 'CNAV3'; if(t==='D1' || t==='BD2D1') return 'D1'; if(t==='D2' || t==='BD2D2') return 'D2'; if(t==='FDMA' || t==='G1G2') return 'FDMA'; if(t==='CDMA') return 'CDMA'; if(t==='JNAV') return 'LNAV'; return t; }
+        function paramNamesForRnx4(systemLetter, msgType, count){
+          const DEFAULT28 = [ 'IODE','Crs (m)','DeltaN (rad/s)','M0 (rad)','Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)','Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)','i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)','IDOT (rad/s)','Codes/Data','Week','L2P/Data','SVAcc','SVHealth','TGD/BGD1 (s)','IODC/BGD2','TxTime (s)','Fit/S1','Spare2','Spare3' ];
+          const GAL28 = [ 'IODnav','Crs (m)','DeltaN (rad/s)','M0 (rad)','Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)','Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)','i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)','IDOT (rad/s)','Data sources','Week','SISA','BGD E5a/E1 (s)','BGD E5b/E1 (s)','TxTime (s)','Spare1','Spare2','Spare3','Spare4','Spare5' ];
+          // BeiDou D1/D2 (BDT): extended fields for t_tm and AODC beyond 28
+          const BDS_D12_28 = [ 'AODE','Crs (m)','DeltaN (rad/s)','M0 (rad)','Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)','Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)','i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)','IDOT (rad/s)','Data sources','Week','URA (m)','SatH1','TGD1 (s)','TGD2 (s)','Spare1','Spare2','Spare3','Spare4','Spare5' ];
+          const BDS_D12_EXTRAS = [ 't_tm (s)','AODC' ];
+          // BeiDou CNAV-1 (B1C): numeric fields in order, skipping Spare text fields
+          const BDS_CNAV1 = [
+            'A_DOT (m/s)','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+            'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+            'ToE (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+            'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+            'IDOT (rad/s)','DeltaNdot (rad/s^2)','SatType','t_op (s)',
+            'SISAI_oe','SISAI_ocb','SISAI_oc1','SISAI_oc2',
+            'ISC_B1Cd (s)','TGD_B1Cp (s)','TGD_B2ap (s)',
+            'SISMAI','Health','IntegrityFlags','IODC',
+            't_tm (s)','IODE'
+          ];
+          // BeiDou CNAV-3 (B2b): numeric fields in order
+          const BDS_CNAV3 = [
+            'A_DOT (m/s)','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+            'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+            'ToE (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+            'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+            'IDOT (rad/s)','DeltaNdot (rad/s^2)','SatType','t_op (s)',
+            'SISAI_oe','SISAI_ocb','SISAI_oc1','SISAI_oc2',
+            'SISMAI','Health','IntegrityFlags','TGD_B2bI (s)',
+            't_tm (s)'
+          ];
+          // BeiDou CNAV-2 (B2a): numeric fields only (skipping text Spare fields)
+          const BDS_CNAV2 = [
+            'A_DOT (m/s)','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+            'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+            'ToE (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+            'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+            'IDOT (rad/s)','DeltaNdot (rad/s^2)','SatType','t_op (s)',
+            'SISAI_oe','SISAI_ocb','SISAI_oc1','SISAI_oc2',
+            'ISC_B2ad (s)','TGD_B1Cp (s)','TGD_B2ap (s)',
+            'SISMAI','Health','IntegrityFlags','IODC',
+            't_tm (s)','IODE'
+          ];
+          // QZSS CNAV/CNAV-2 (GPST): 28 base + extras
+          const QZSS_CNAV_28 = [ 'A_DOT (m/s)','Crs (m)','DeltaN (rad/s)','M0 (rad)','Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)','t_op (s)','Cic (rad)','Omega0 (rad)','Cis (rad)','i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)','IDOT (rad/s)','DeltaNdot (rad/s^2)','URAI_NED0','URAI_NED1','URAI_ED','SVHealth (bits)','TGD (s)','URAI_NED2','ISC_L1CA (s)','ISC_L2C (s)','ISC_L5I5 (s)','ISC_L5Q5 (s)' ];
+          const QZSS_CNAV_EXTRAS = [ 't_tm (s)','wn_op' ];
+          // GPS CNAV base mapping per RINEX 4.00 Table A10 (lines 1..7 = 28 values)
+          const GPS_CNAV_28 = [
+            'A_DOT (m/s)','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+            'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+            't_op (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+            'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+            'IDOT (rad/s)','DeltaNdot (rad/s^2)','URAI_NED0','URAI_NED1',
+            'URAI_ED','SVHealth (bits)','TGD (s)','URAI_NED2',
+            'ISC_L1CA (s)','ISC_L2C (s)','ISC_L5I5 (s)','ISC_L5Q5 (s)'
+          ];
+          const GPS_CNAV_EXTRAS = [ 't_tm (s)','wn_op' ];
+          const GPS_CNAV2_EXTRAS = [ 'ISC_L1Cd (s)','ISC_L1Cp (s)','t_tm (s)','wn_op' ];
+          const QZSS_CNAV2_28 = QZSS_CNAV_28.slice();
+          const QZSS_CNAV2_EXTRAS = [ 'ISC_L1Cd (s)','ISC_L1Cp (s)','t_tm (s)','wn_op' ];
+          const IRNSS28 = DEFAULT28;
+          // GPS CNAV extras handled above (t_tm, wn_op) and CNAV2 extras (ISC_L1Cd, ISC_L1Cp)
+
+          if (systemLetter==='R'){
+            const names = [ 'X (km)', 'Xdot (km/s)', 'Xddot (km/s^2)', 'Health/Slot', 'Y (km)', 'Ydot (km/s)', 'Yddot (km/s^2)', 'Age/Info', 'Z (km)', 'Zdot (km/s)', 'Zddot (km/s^2)', 'Spare' ];
+            if (count<=names.length) return names.slice(0, count);
+            const extraR = []; for (let i=names.length;i<count;i++) extraR.push(`extra_${i-names.length+1}`); return names.concat(extraR);
+          }
+          const key = `${systemLetter}:${normalizeMsgType(msgType)}`;
+          // Choose base by key
+          let base = DEFAULT28; let extras = [];
+          switch (key) {
+            case 'E:INAV': case 'E:FNAV': base = GAL28; break;
+            case 'C:D1': case 'C:D2': base = BDS_D12_28; extras = BDS_D12_EXTRAS; break;
+            case 'C:CNAV1': base = BDS_CNAV1; break;
+            case 'C:CNAV3': base = BDS_CNAV3; break;
+            case 'C:CNAV2': base = BDS_CNAV2; break;
+            case 'J:CNAV': base = QZSS_CNAV_28; extras = QZSS_CNAV_EXTRAS; break;
+            case 'J:CNAV2': base = QZSS_CNAV2_28; extras = QZSS_CNAV2_EXTRAS; break;
+            case 'J:LNAV': base = DEFAULT28; break;
+            case 'I:IRNSS': base = IRNSS28; break;
+            case 'G:LNAV': base = DEFAULT28; break;
+            case 'G:CNAV': case 'G:CNAV1': base = GPS_CNAV_28; extras = GPS_CNAV_EXTRAS; break;
+            case 'G:CNAV2': base = GPS_CNAV_28; extras = GPS_CNAV2_EXTRAS; break;
+          }
+          if (count <= base.length) return base.slice(0, count);
+          const combined = base.concat(extras);
+          if (count <= combined.length) return combined.slice(0, count);
+          const extra = []; for (let i=combined.length;i<count;i++) extra.push(`extra_${i-combined.length+1}`);
+          return combined.concat(extra);
+        }
+        function parseRnx4EphRecord(header, lines, startIdx, satToPoints, satToKind){
+          // Layout (CNV3 compatibility):
+          // > EPH <SAT> <TAG>
+          // <SAT> YYYY MM DD hh mm ss a0 a1 a2
+          // followed by several lines each with up to 4 fields (RINEX 3 compatible first 28 values)
+          const ln = lines[startIdx] || '';
+          const tokens = ln.replace(/^>\s*/, '').trim().split(/\s+/);
+          if ((tokens[0] || '') !== 'EPH') return { consumed: 1 };
+          const satId = tokens[1] || '';
+          const msgTypeRaw = tokens[2] || '';
+          const l1 = lines[startIdx + 1] || '';
+          const tks = l1.trim().split(/\s+/);
+          // We'll attempt whitespace parsing first; if too few tokens (e.g., "00-1.23" concatenation),
+          // fall back to numeric token extraction from the end of the line.
+          let year, month, day, hour, minute, second, a0, a1, a2;
+          if (tks.length >= 10) {
+            // First token may repeat sat id
+            let idx0 = 0;
+            let satOnLine = tks[0];
+            if (/^[A-Z][0-9]{2}$/i.test(satOnLine)) idx0 = 1; else satOnLine = satId;
+            year = parseInt(tks[idx0 + 0],10);
+            month = parseInt(tks[idx0 + 1],10);
+            day = parseInt(tks[idx0 + 2],10);
+            hour = parseInt(tks[idx0 + 3],10);
+            minute = parseInt(tks[idx0 + 4],10);
+            second = parseFloatSafe(tks[idx0 + 5]) || 0;
+            a0 = parseFloatSafe(tks[idx0 + 6]);
+            a1 = parseFloatSafe(tks[idx0 + 7]);
+            a2 = parseFloatSafe(tks[idx0 + 8]);
+          } else {
+            // Fallback: extract numeric tokens, take the last 9 as [year,month,day,hour,minute,second,a0,a1,a2]
+            const nums = (l1.replace(/D/gi,'E').match(/[+\-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+\-]?\d+)?/g) || []).map(parseFloat);
+            if (nums.length < 9) return { consumed: 2 };
+            // Use the tail to avoid picking up PRN number that may appear at the start
+            const n = nums.length;
+            year = parseInt(nums[n - 9], 10);
+            month = parseInt(nums[n - 8], 10);
+            day = parseInt(nums[n - 7], 10);
+            hour = parseInt(nums[n - 6], 10);
+            minute = parseInt(nums[n - 5], 10);
+            second = Number(nums[n - 4]) || 0;
+            a0 = Number(nums[n - 3]);
+            a1 = Number(nums[n - 2]);
+            a2 = Number(nums[n - 1]);
+          }
+          const secInt = Math.floor(second);
+          const ms = Math.round((second - secInt) * 1000);
+          const epochMs = Date.UTC(year, (month||1)-1, day||1, hour||0, minute||0, secInt, ms);
+          const epochIso = new Date(epochMs).toISOString();
+          const numeric = [];
+          // Collect subsequent numeric lines until next '>' or end
+          let j = startIdx + 2;
+          for (; j < lines.length; j++){
+            const l = lines[j];
+            if (!l) continue;
+            if (l.trim().startsWith('>')) break;
+            // tolerate lines with sat id/time to start next epoch accidentally (rare)
+            if (/^[A-Z][0-9]{2}\s+\d{4}\s+\d{2}\s+\d{2}\s+\d{2}\s+\d{2}\s+/.test(l)) break;
+            const vals = l.replace(/D/gi,'E').match(/[+\-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+\-]?\d+)?/g);
+            if (vals && vals.length){
+              for (const s of vals){ const v = parseFloat(s); if (Number.isFinite(v)) numeric.push(v); }
+            }
+          }
+          // Map values using RINEX4-specific names per system+message type
+          const letter = (satId && satId[0]) ? satId[0].toUpperCase() : 'G';
+          const names = paramNamesForRnx4(letter, msgTypeRaw, numeric.length);
+          const map = {};
+          for (let k=0; k<Math.min(names.length, numeric.length); k++) map[names[k]] = numeric[k];
+          // Clock terms (GLONASS uses tauN/gammaN/tk naming)
+          if (letter === 'R') {
+            if (a0 != null) map['tauN (s)'] = a0;
+            if (a1 != null) map['gammaN'] = a1;
+            if (a2 != null) map['tk (s)'] = a2;
+            map['toc (iso)'] = epochIso;
+          } else {
+            map['a0 (s)'] = a0; map['a1 (s/s)'] = a1; map['a2 (s/s^2)'] = a2; map['toc (iso)'] = epochIso;
+          }
+          const rec = { epochMs, epochIso, params: map, msgType: normalizeMsgType(msgTypeRaw) };
+          if (!satToPoints.has(satId)) satToPoints.set(satId, []);
+          satToPoints.get(satId).push(rec);
+          satToKind.set(satId, 'EPH');
+          return { consumed: (j - startIdx) };
+        }
+        self.onmessage = async (ev) => {
+          if (!ev || !ev.data || ev.data.type !== 'start') return;
+          try {
+            const startMs = (self.performance && performance.now) ? performance.now() : Date.now();
+            const buf = ev.data.payload.buffer;
+            let text = '';
+            try {
+              // Support gz? Keep simple: if looks like binary gzip, attempt to use DecompressionStream if available
+              const u8 = new Uint8Array(buf);
+              const isGzip = u8.length > 2 && u8[0] === 0x1f && u8[1] === 0x8b;
+              if (isGzip && typeof DecompressionStream === 'function') {
+                const ds = new DecompressionStream('gzip');
+                const blob = new Blob([u8]);
+                blob.stream().pipeThrough(ds);
+                // Read back to text
+                text = await new Response(blob.stream().pipeThrough(ds)).text();
+              } else {
+                const dec = new TextDecoder('utf-8');
+                text = dec.decode(buf);
+              }
+            } catch (e) {
+              const dec = new TextDecoder('utf-8');
+              text = dec.decode(buf);
+            }
+            const rawLines = text.split(/\r?\n/);
+            const lines = rawLines.map(sanitizeLine);
+            const header = checksumHeader(lines);
+            const dataStart = header.headerLines || 0;
+            const satToPoints = new Map();
+            const satToKind = new Map();
+            const stoBySystem = new Map();
+            const rinexVer = parseFloat(String(header.rinexVersion || '').trim());
+            if (Number.isFinite(rinexVer) && rinexVer >= 4) {
+              // RINEX 4 parsing (partial): support STO records
+              for (let i = dataStart; i < lines.length; i++){
+                const ln = lines[i];
+                if (!ln) continue;
+                if (ln.trim().startsWith('>')){
+                  const token0 = ln.replace(/^>\s*/, '').trim().split(/\s+/)[0];
+                  if (token0 === 'STO'){
+                    const res = parseRnx4StoRecord(header, lines, i, stoBySystem);
+                    i += (res.consumed || 1) - 1;
+                  } else if (token0 === 'EPH'){
+                    const res = parseRnx4EphRecord(header, lines, i, satToPoints, satToKind);
+                    i += (res.consumed || 1) - 1;
+                  }
+                }
+              }
+            } else {
+              // RINEX 3 parsing (legacy)
+              let processed = 0;
+              for (let i = dataStart; i < lines.length; i++){
+                const ln = lines[i];
+                if (!ln || ln.trim().length < 3) continue;
+                const satId = ln.slice(0,3).trim();
+                if (!satId || !/[A-Z][0-9]{2}/i.test(satId)) continue;
+                const letter = satId[0].toUpperCase();
+                const first = parseEpochFromFirstLine(ln);
+                if (!first) continue;
+                if (letter === 'R') {
+                  const valsArr = parseGloBlock(lines, i);
+                  if (!valsArr) continue;
+                  const { names, kind } = buildParamNamesForConstellation(letter);
+                  const map = {};
+                  for (let j=0;j<Math.min(names.length, valsArr.length); j++) map[names[j]] = valsArr[j];
+                  map['tauN (s)'] = first.clock.a0; // bias
+                  map['gammaN'] = first.clock.a1;   // freq bias
+                  map['tk (s)'] = first.clock.a2;   // frame time (approx)
+                  const rec = { epochMs: first.epochMs, epochIso: first.epochIso, params: map };
+                  if (!satToPoints.has(satId)) satToPoints.set(satId, []);
+                  satToPoints.get(satId).push(rec);
+                  satToKind.set(satId, kind);
+                  i += 3; // consumed 4 lines total
+                } else {
+                  const valsArr = parseNonGloBlock(lines, i);
+                  if (!valsArr) continue;
+                  const { names, kind } = buildParamNamesForConstellation(letter);
+                  const map = {};
+                  for (let j=0;j<Math.min(names.length, valsArr.length); j++) map[names[j]] = valsArr[j];
+                  // Add clock terms
+                  map['a0 (s)'] = first.clock.a0;
+                  map['a1 (s/s)'] = first.clock.a1;
+                  map['a2 (s/s^2)'] = first.clock.a2;
+                  map['toc (iso)'] = first.epochIso;
+                  const rec = { epochMs: first.epochMs, epochIso: first.epochIso, params: map };
+                  if (!satToPoints.has(satId)) satToPoints.set(satId, []);
+                  satToPoints.get(satId).push(rec);
+                  satToKind.set(satId, kind);
+                  i += 7; // consumed 8 lines total
+                }
+                processed++;
+                if ((processed % 200) === 0) {
+                  const nowMs = (self.performance && performance.now) ? performance.now() : Date.now();
+                  self.postMessage({ type:'tick', payload: nowMs - startMs });
+                }
+              }
+            }
+            // Sort epochs per sat
+            const result = {};
+            for (const [satId, arr] of satToPoints.entries()){
+              arr.sort((a,b)=>a.epochMs-b.epochMs);
+              const allParamNames = new Set();
+              const msgTypes = new Set();
+              for (const r of arr){ for (const k in r.params) allParamNames.add(k); if (r.msgType) msgTypes.add(r.msgType); }
+              result[satId] = { kind: satToKind.get(satId) || 'NAV', msgTypes: Array.from(msgTypes), paramNames: Array.from(allParamNames), epochs: arr };
+            }
+            const allSats = Object.keys(result);
+            const stoObj = {};
+            for (const [sys, arr] of stoBySystem.entries()){
+              arr.sort((a,b)=>a.epochMs-b.epochMs);
+              stoObj[sys] = arr;
+            }
+            // summary
+            self.postMessage({ type: 'done', payload: { header, sats: result, numSats: allSats.length, sto: stoObj } });
+          } catch (err) {
+            self.postMessage({ type:'error', payload: String(err && err.message || err) });
+          }
+        };
+      };
+      const workerBlob = new Blob([`(${navWorkerCode.toString()})()`], { type: 'application/javascript' });
+      let worker = null;
+
+      // ---- Utils ----
+      function msToIso(ms){ return new Date(ms).toISOString(); }
+      function msToTimeOnly(ms){ const iso = msToIso(ms); return iso.slice(11, 19); }
+      function formatYAxisTick(v){
+        const num = Number(v);
+        if (!Number.isFinite(num)) return '';
+        const abs = Math.abs(num);
+        if (abs === 0) return '0';
+        // Use scientific for very small/large numbers, else fixed precision
+        if (abs < 1e-6 || abs >= 1e6) return num.toExponential(6);
+        return Number(num.toPrecision(8)).toString();
+      }
+      function formatDurationMs(ms){ ms = Math.max(0, Math.floor(ms)); const s = Math.floor(ms/1000); const msR = ms % 1000; const h = Math.floor(s/3600); const m = Math.floor((s%3600)/60); const sec = s%60; if (h>0) return `${h}h ${m}m ${sec}s`; if (m>0) return `${m}m ${sec}.${String(msR).padStart(3,'0')}s`; return `${sec}.${String(msR).padStart(3,'0')}s`; }
+      function ensureChartJs(){ if (window.Chart) return Promise.resolve(); if (window.__chartJsReady) return window.__chartJsReady; return Promise.resolve(); }
+      function escapeHtml(s){ return String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[ch])); }
+
+      let __data = null; // { header, sats, numSats }
+      let charts = [];
+      function resetCharts(){ charts.forEach(c => { try { c.destroy && c.destroy(); } catch(e){} }); charts = []; chartsEl.innerHTML=''; }
+
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (fileNameEl) fileNameEl.textContent = file.name;
+        resultsEl.hidden = true;
+        resetCharts();
+        progress.hidden = false; progress.value = 0; progressLabel.textContent = t('status.starting');
+        cancelBtn.hidden = false;
+        let timerHandle = 0; let processingStart = performance.now();
+
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (worker) { try { worker.terminate(); } catch(e){} worker = null; }
+          worker = new Worker(URL.createObjectURL(workerBlob));
+          worker.onmessage = async (ev) => {
+            const { type, payload } = ev.data || {};
+            if (type === 'progress') {
+              progress.value = payload; progressLabel.textContent = Math.round(payload * 100) + '%';
+            } else if (type === 'tick') {
+              if (progressTime) progressTime.textContent = `(${formatDurationMs(payload)})`;
+            } else if (type === 'done') {
+              progress.hidden = true; progressLabel.textContent = ''; cancelBtn.hidden = true;
+              if (timerHandle) { clearInterval(timerHandle); timerHandle = 0; }
+              const elapsedMs = performance.now() - processingStart; if (progressTime) progressTime.textContent = `(${formatDurationMs(elapsedMs)})`;
+              __data = payload || {};
+              populateAfterParse(__data);
+            } else if (type === 'error') {
+              progress.hidden = true; cancelBtn.hidden = true; progressLabel.textContent = 'Error: ' + payload; if (progressTime) progressTime.textContent = ''; if (timerHandle) { clearInterval(timerHandle); timerHandle=0; }
+            }
+          };
+          if (progressTime) {
+            if (timerHandle) clearInterval(timerHandle);
+            timerHandle = setInterval(() => { const elapsedMs = performance.now() - processingStart; progressTime.textContent = `(${formatDurationMs(elapsedMs)})`; }, 100);
+          }
+          worker.postMessage({ type:'start', payload: { buffer: reader.result, name: file.name } });
+        };
+        reader.onerror = () => { progressLabel.textContent = t('status.fileReadError'); };
+        reader.readAsArrayBuffer(file);
+
+        cancelBtn.onclick = () => {
+          if (worker) try { worker.terminate(); } catch(e){}
+          progress.hidden = true; cancelBtn.hidden = true; progressLabel.textContent = t('status.canceled'); if (progressTime) progressTime.textContent = '';
+        };
+      });
+
+      function populateAfterParse(data){
+        if (!data || !data.sats) { return; }
+        resultsEl.hidden = false;
+        // satellites
+        const satIds = Object.keys(data.sats).sort();
+        numSatsEl.textContent = String(satIds.length);
+        satSelect.innerHTML = satIds.map(id => {
+          const entry = data.sats[id];
+          const types = (entry && Array.isArray(entry.msgTypes) && entry.msgTypes.length)
+            ? ` [${escapeHtml(entry.msgTypes.join('/'))}]` : '';
+          return `<option value="${escapeHtml(id)}">${escapeHtml(id + types)}</option>`;
+        }).join('');
+        if (satIds.length > 0) satSelect.value = satIds[0];
+        updateParamListForSat(satSelect.value);
+        updateSummaryForSat(satSelect.value);
+        updateStoSection(data);
+      }
+
+      function updateStoSection(data){
+        if (!stoSectionEl) return;
+        const sto = data && data.sto ? data.sto : null;
+        if (!sto || Object.keys(sto).length === 0) { stoSectionEl.textContent = '—'; return; }
+        const order = ['G','R','E','C','J','I'];
+        const lines = [];
+        for (const sys of order){
+          const arr = sto[sys];
+          if (!arr || !arr.length) continue;
+          const rec = arr[arr.length - 1];
+          const a0 = formatYAxisTick(rec.params && rec.params['a0 (s)']);
+          const a1 = formatYAxisTick(rec.params && rec.params['a1 (s/s)']);
+          const a2 = formatYAxisTick(rec.params && rec.params['a2 (s/s^2)']);
+          const a3v = rec.params && rec.params['a3 (s/s^3)'];
+          const a3 = a3v == null ? '' : `, a3=${formatYAxisTick(a3v)}`;
+          const time = msToTimeOnly(rec.epochMs);
+          const mt = rec.msgType || '';
+          const ct = rec.corrType || '';
+          const id = rec.id ? ` ${escapeHtml(rec.id)}` : '';
+          lines.push(`<div>${escapeHtml(sys)} • ${escapeHtml(mt)} • ${escapeHtml(ct)}${id} • a0=${a0}, a1=${a1}, a2=${a2}${a3} @ ${escapeHtml(time)}</div>`);
+        }
+        stoSectionEl.innerHTML = lines.join('');
+      }
+
+      // Removed populateMsgTypesForSat
+
+      function enumerateTypeToParamNames(entry){
+        const map = new Map();
+        if (!entry || !Array.isArray(entry.epochs)) return map;
+        for (const ep of entry.epochs){
+          const mt = (ep && ep.msgType) ? ep.msgType : 'NAV';
+          if (!map.has(mt)) map.set(mt, new Set());
+          if (ep && ep.params){ for (const k in ep.params) map.get(mt).add(k); }
+        }
+        return map;
+      }
+
+      function updateParamListForSat(satId){
+        paramListEl.innerHTML='';
+        if (!__data || !__data.sats || !__data.sats[satId]) return;
+        const entry = __data.sats[satId];
+        const typeMap = enumerateTypeToParamNames(entry);
+        const types = Array.from(typeMap.keys()).sort();
+        for (const type of types){
+          const header = document.createElement('div');
+          header.style.gridColumn = '1 / -1';
+          header.style.fontWeight = '600';
+          header.textContent = type;
+          paramListEl.appendChild(header);
+          const names = Array.from(typeMap.get(type)).sort();
+          for (const name of names){
+            const id = 'param_' + type.replace(/[^a-zA-Z0-9_]+/g,'_') + '_' + name.replace(/[^a-zA-Z0-9_]+/g,'_');
+            const checked = true;
+            const div = document.createElement('div');
+            div.innerHTML = `<label><input type="checkbox" id="${id}"> ${escapeHtml(name)}</label>`;
+            const input = div.querySelector('input');
+            input.checked = !!checked;
+            input.dataset.paramName = name;
+            input.dataset.msgType = type;
+            paramListEl.appendChild(div);
+          }
+        }
+        // Hook up select/deselect all
+        if (selectAllParamsBtn) {
+          selectAllParamsBtn.onclick = () => {
+            paramListEl.querySelectorAll('input[type="checkbox"]').forEach(inp => { inp.checked = true; });
+          };
+        }
+        if (deselectAllParamsBtn) {
+          deselectAllParamsBtn.onclick = () => {
+            paramListEl.querySelectorAll('input[type="checkbox"]').forEach(inp => { inp.checked = false; });
+          };
+        }
+      }
+
+      function updateSummaryForSat(satId){
+        const entry = __data && __data.sats && __data.sats[satId];
+        if (!entry){ numEpochsEl.textContent = '0'; timeRangeEl.textContent = '—'; satMeta.textContent = ''; return; }
+        const epochs = entry.epochs || [];
+        numEpochsEl.textContent = String(epochs.length);
+        if (epochs.length > 0) {
+          const t0 = epochs[0].epochMs; const t1 = epochs[epochs.length-1].epochMs;
+          timeRangeEl.textContent = `${msToTimeOnly(t0)} – ${msToTimeOnly(t1)} (Δ ${formatDurationMs(Math.max(0, t1 - t0))})`;
+        } else {
+          timeRangeEl.textContent = '—';
+        }
+        const kind = entry.kind || 'NAV';
+        const types = Array.isArray(entry.msgTypes) && entry.msgTypes.length ? ` • ${entry.msgTypes.join(', ')}` : '';
+        satMeta.textContent = `${satId} • ${kind}${types}`;
+      }
+
+      satSelect.addEventListener('change', () => { updateParamListForSat(satSelect.value); updateSummaryForSat(satSelect.value); resetCharts(); });
+      plotBtn.addEventListener('click', async () => { await ensureChartJs(); drawChartsForSelection(); });
+
+      function drawChartsForSelection(){
+        resetCharts();
+        const satId = satSelect.value;
+        const entry = __data && __data.sats && __data.sats[satId];
+        if (!entry) return;
+        const epochs = entry.epochs || [];
+        const byParam = new Map();
+        paramListEl.querySelectorAll('input[type="checkbox"]').forEach(inp => {
+          if (!inp.checked) return;
+          const p = inp.dataset.paramName; const mt = inp.dataset.msgType || 'NAV';
+          if (!byParam.has(p)) byParam.set(p, new Set());
+          byParam.get(p).add(mt);
+        });
+        const paramsToPlot = Array.from(byParam.keys());
+        for (const name of paramsToPlot){
+          const container = document.createElement('div');
+          container.className = 'chart card';
+          const canvas = document.createElement('canvas');
+          container.appendChild(canvas);
+          chartsEl.appendChild(container);
+          const ctx = canvas.getContext('2d');
+          const types = Array.from(byParam.get(name)).sort();
+          const datasets = types.map(mt => {
+            const color = pickColorForName(mt);
+            const data = epochs
+              .filter(e => (e && (e.msgType || 'NAV')) === mt)
+              .map(e => {
+                const raw = (e && e.params) ? e.params[name] : undefined;
+                const y = (raw === '' || raw == null) ? NaN : parseFloat(raw);
+                return { x: e.epochMs, y };
+              })
+              .filter(p => Number.isFinite(p.y));
+            return { label: mt, data, borderColor: color, backgroundColor: color, showLine: false, pointRadius: 2 };
+          });
+          const chartTitle = `${satId} • ${name}`;
+          const chart = new Chart(ctx, {
+            type: 'scatter',
+            data: { datasets },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              animation: false,
+              parsing: false,
+              scales: {
+                x: { type: 'linear', ticks: { callback: (v) => msToTimeOnly(Number(v)) }, title: { display: true, text: 'UTC time' } },
+                y: { type: 'linear', ticks: { callback: (v) => formatYAxisTick(v) }, title: { display: false } }
+              },
+              plugins: {
+                legend: { display: false },
+                title: { display: true, text: chartTitle },
+                tooltip: {
+                  mode: 'nearest',
+                  intersect: false,
+                  callbacks: {
+                    title: (items) => { const it = items && items[0]; return it ? msToTimeOnly(it.parsed.x) : ''; },
+                    label: (ctx) => {
+                      const y = ctx && ctx.parsed ? ctx.parsed.y : undefined;
+                      const mt = (ctx && ctx.dataset && ctx.dataset.label) ? ctx.dataset.label : '';
+                      return mt ? `[${mt}] ${formatYAxisTick(y)}` : String(formatYAxisTick(y));
+                    }
+                  }
+                }
+              }
+            }
+          });
+          charts.push(chart);
+        }
+      }
+
+      function pickColorForName(name){
+        const hues = [210, 140, 35, 0, 275, 200, 160, 20, 320, 90, 260, 10];
+        let hash = 0; for (let i=0;i<name.length;i++){ hash = ((hash<<5)-hash) + name.charCodeAt(i); hash |= 0; }
+        const idx = Math.abs(hash) % hues.length; const hue = hues[idx];
+        return `hsl(${hue}, 70%, 45%)`;
+      }
+
+      if (exportReportBtn) {
+        exportReportBtn.onclick = async () => {
+          try {
+            const html = buildReportHtml();
+            const baseName = (fileNameEl && fileNameEl.textContent) ? String(fileNameEl.textContent).replace(/\.[^.]+$/, '') : 'rinex3-nav-report';
+            downloadHtml(`${baseName}.html`, html);
+          } catch (err) {
+            console.error('Export report failed:', err);
+            alert('Failed to export report');
+          }
+        };
+      }
+
+      function buildReportHtml(){
+        const styleTexts = Array.from(document.querySelectorAll('head style')).map(s => s.textContent || '').join('\n');
+        const clone = document.getElementById('results').cloneNode(true);
+        clone.hidden = false;
+        // replace canvases with images
+        const srcCanvases = Array.from(document.querySelectorAll('#charts canvas'));
+        const dstCanvases = Array.from(clone.querySelectorAll('#charts canvas'));
+        for (let i = 0; i < dstCanvases.length && i < srcCanvases.length; i++){
+          const src = srcCanvases[i];
+          const dataUrl = (src && src.toDataURL) ? src.toDataURL('image/png') : '';
+          const img = document.createElement('img');
+          img.src = dataUrl; img.style.display = 'block'; img.style.width = '100%'; img.style.height = '100%'; img.style.objectFit = 'contain';
+          dstCanvases[i].replaceWith(img);
+        }
+        // disable controls
+        Array.from(clone.querySelectorAll('button, input, select')).forEach(el => { el.setAttribute('disabled','disabled'); });
+        // Remove export button
+        Array.from(clone.querySelectorAll('#exportReport')).forEach(el => el.remove());
+        const srcFile = (fileNameEl && fileNameEl.textContent) ? escapeHtml(fileNameEl.textContent) : '';
+        const generatedAt = new Date().toISOString();
+        const title = 'RINEX 3 Navigation Report';
+        return '<!doctype html>' +
+          '<html lang="en">\n' +
+          '<head>\n' +
+          '  <meta charset="utf-8">\n' +
+          '  <meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+          '  <title>' + title + (srcFile ? ' - ' + srcFile : '') + '</title>\n' +
+          '  <style>\n' + styleTexts + '\n body { padding:16px; } .muted{ color:#666; } .report-meta{ margin-bottom:12px; }\n' + '  </style>\n' +
+          '</head>\n' +
+          '<body>\n' +
+          '  <h1 style="margin-bottom:4px;">' + title + '</h1>\n' +
+          (srcFile ? ('  <div class="report-meta muted">Source file: ' + srcFile + '</div>\n') : '') +
+          '  <div class="report-meta muted">Generated at: ' + escapeHtml(generatedAt) + '</div>\n' +
+          clone.outerHTML + '\n' +
+          '</body>\n' +
+          '</html>';
+      }
+
+      function downloadHtml(filename, html){ const blob = new Blob([html], { type: 'text/html;charset=utf-8;' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url); }
+
+      
+    </script>
+  </body>
+  </html>
+
+
