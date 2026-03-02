@@ -118,6 +118,15 @@
         <div id="charts" class="grid" style="margin-top:8px;"></div>
       </div>
 
+      <div class="card" id="cTablesSection" hidden style="margin-top:12px;">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <div style="font-weight:600;">ISC C Structure Tables</div>
+          <button id="copyCTables">Copy</button>
+        </div>
+        <div id="cTablesMeta" class="muted" style="font-size:11px; margin-bottom:6px;"></div>
+        <pre id="cTableCode" style="font-family:'Cascadia Code','Consolas','Courier New',monospace; font-size:11px; white-space:pre; overflow:auto; max-height:600px; background:#f6f8fa; border:1px solid #e1e4e8; border-radius:6px; padding:12px; margin:0; line-height:1.45;"></pre>
+      </div>
+
       
     </div>
 `
@@ -659,6 +668,155 @@
         };
       });
 
+      // ---- ISC C Structure Table Generation ----
+      function renderCTables(data) {
+        const el = document.getElementById('cTablesSection');
+        const codeEl = document.getElementById('cTableCode');
+        const metaEl = document.getElementById('cTablesMeta');
+        const copyBtn = document.getElementById('copyCTables');
+        if (!el || !codeEl) return;
+
+        const sats = data && data.sats;
+        if (!sats) { el.hidden = true; return; }
+
+        const hasGpsCnav  = Object.keys(sats).some(id => id[0] === 'G' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
+        const hasQzssCnav  = Object.keys(sats).some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
+        const hasQzssCnav2 = Object.keys(sats).some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV2'));
+        if (!hasGpsCnav && !hasQzssCnav && !hasQzssCnav2) { el.hidden = true; return; }
+        el.hidden = false;
+
+        const SCALE = Math.pow(2, 35); // 2^35: inverse of 2^(-35) LSB scale
+
+        function getLatestParam(satId, msgType, paramName) {
+          const entry = sats[satId];
+          if (!entry || !Array.isArray(entry.epochs)) return null;
+          for (let i = entry.epochs.length - 1; i >= 0; i--) {
+            const ep = entry.epochs[i];
+            if (ep && ep.msgType === msgType && ep.params && Number.isFinite(ep.params[paramName]))
+              return ep.params[paramName];
+          }
+          return null;
+        }
+
+        function extractIsc(satId, msgType, paramName) {
+          const v = getLatestParam(satId, msgType, paramName);
+          if (v == null) return { intVal: 0, actual: null };
+          return { intVal: Math.round(v * SCALE), actual: v };
+        }
+
+        function fmtSci(v) {
+          if (v == null || !Number.isFinite(v)) return '0.000000000000e+0';
+          if (v === 0) return '0.000000000000e+0';
+          return v.toExponential(12);
+        }
+
+        function clamp8(v)  { return Math.max(-128,   Math.min(127,   v)); }
+        function clamp16(v) { return Math.max(-32768,  Math.min(32767, v)); }
+
+        function genCArray(typeStr, varName, sizeConst, entries, groups, clampFn, prefixComment) {
+          const lines = [];
+          if (prefixComment) lines.push(prefixComment);
+          lines.push('__STATIC_MAYBE_UNUSED');
+          lines.push(`${typeStr} ${varName}[${sizeConst}] =`);
+          lines.push('{');
+          for (const [from, to] of groups) {
+            lines.push(`  ///< SV ${from} ~ ${to}`);
+            const parts = [];
+            for (let sv = from; sv <= to; sv++) {
+              const { intVal, actual } = entries[sv - 1];
+              parts.push(`${clampFn(intVal)} /* SV ${sv}: ${fmtSci(actual)} */`);
+            }
+            lines.push('  ' + parts.join(', ') + ',');
+          }
+          lines.push('};');
+          return lines.join('\n');
+        }
+
+        const GPS_GROUPS = [[1,5],[6,10],[11,15],[16,20],[21,25],[26,30],[31,32]];
+        const QZS_GROUPS = [[1,5],[6,8]];
+        const GPS_MAX = 32, QZS_MAX = 8;
+
+        function buildGps(paramName, msgType) {
+          return Array.from({length: GPS_MAX}, (_, i) =>
+            extractIsc(`G${String(i+1).padStart(2,'0')}`, msgType, paramName));
+        }
+        function buildQzs(paramName, msgType) {
+          return Array.from({length: QZS_MAX}, (_, i) =>
+            extractIsc(`J${String(i+1).padStart(2,'0')}`, msgType, paramName));
+        }
+
+        const fileInfo = fileNameEl && fileNameEl.textContent ? fileNameEl.textContent : 'N/A';
+        const now = new Date().toISOString().slice(0, 10);
+
+        if (metaEl) {
+          const parts = [];
+          if (hasGpsCnav)   parts.push('GPS CNAV');
+          if (hasQzssCnav)  parts.push('QZSS CNAV');
+          if (hasQzssCnav2) parts.push('QZSS CNAV2');
+          metaEl.textContent = `Source: ${fileInfo} \u2022 Generated: ${now} \u2022 Scale: 2^(\u221235) s/LSB \u2022 Data: ${parts.join(', ')}`;
+        }
+
+        const out = [];
+        out.push('/*');
+        out.push(` * ISC tables extracted from: ${fileInfo}`);
+        out.push(` * Generated: ${now}`);
+        out.push(` * Scale: 2^(-35) seconds/LSB  (_ISCSCALE_GPS_CNAV = -35)`);
+        out.push(' * Get GPS CNAV Ephemeris e.g. EPH G06 CNAV');
+        out.push(' */');
+        out.push('');
+
+        if (hasGpsCnav) {
+          out.push(genCArray('const int8_t',  '_gps_iscl1ca', 'NGPS_MAX', buildGps('ISC_L1CA (s)', 'CNAV'), GPS_GROUPS, clamp8));
+          out.push('');
+          out.push(genCArray('const int16_t', '_gps_iscl2c',  'NGPS_MAX', buildGps('ISC_L2C (s)',  'CNAV'), GPS_GROUPS, clamp16));
+          out.push('');
+          out.push(genCArray('const int16_t', '_gps_iscl5i',  'NGPS_MAX', buildGps('ISC_L5I5 (s)', 'CNAV'), GPS_GROUPS, clamp16));
+          out.push('');
+          out.push(genCArray('const int16_t', '_gps_iscl5q',  'NGPS_MAX', buildGps('ISC_L5Q5 (s)', 'CNAV'), GPS_GROUPS, clamp16));
+          out.push('');
+        }
+
+        if (hasQzssCnav2) {
+          out.push(genCArray('const int8_t', '_qzs_iscl1cd', 'NQZSS_MAX', buildQzs('ISC_L1Cd (s)', 'CNAV2'), QZS_GROUPS, clamp8,
+            '// Extracted from RINEX CNAV2 e.g. EPH J03 CNV2'));
+          out.push('');
+          out.push(genCArray('const int8_t', '_qzs_iscl1cp', 'NQZSS_MAX', buildQzs('ISC_L1Cp (s)', 'CNAV2'), QZS_GROUPS, clamp8));
+          out.push('');
+        }
+
+        if (hasQzssCnav) {
+          out.push(genCArray('const int16_t', '_qzs_iscl2c', 'NQZSS_MAX', buildQzs('ISC_L2C (s)',  'CNAV'), QZS_GROUPS, clamp16));
+          out.push('');
+          out.push(genCArray('const int16_t', '_qzs_iscl5i', 'NQZSS_MAX', buildQzs('ISC_L5I5 (s)', 'CNAV'), QZS_GROUPS, clamp16));
+          out.push('');
+          out.push(genCArray('const int16_t', '_qzs_iscl5q', 'NQZSS_MAX', buildQzs('ISC_L5Q5 (s)', 'CNAV'), QZS_GROUPS, clamp16));
+          out.push('');
+        }
+
+        codeEl.textContent = out.join('\n');
+
+        if (copyBtn) {
+          copyBtn.onclick = () => {
+            const text = codeEl.textContent;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(() => {
+                copyBtn.textContent = 'Copied!';
+                setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+              }).catch(() => fallbackCopy(text));
+            } else { fallbackCopy(text); }
+            function fallbackCopy(t) {
+              const ta = document.createElement('textarea');
+              ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+              document.body.appendChild(ta); ta.select();
+              try { document.execCommand('copy'); } catch(e) {}
+              document.body.removeChild(ta);
+              copyBtn.textContent = 'Copied!';
+              setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+            }
+          };
+        }
+      }
+
       function populateAfterParse(data){
         if (!data || !data.sats) { return; }
         resultsEl.hidden = false;
@@ -675,6 +833,7 @@
         updateParamListForSat(satSelect.value);
         updateSummaryForSat(satSelect.value);
         updateStoSection(data);
+        renderCTables(data);
       }
 
       function updateStoSection(data){
