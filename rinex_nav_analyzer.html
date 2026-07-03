@@ -127,6 +127,15 @@
         <pre id="cTableCode" style="font-family:'Cascadia Code','Consolas','Courier New',monospace; font-size:11px; white-space:pre; overflow:auto; max-height:600px; background:#f6f8fa; border:1px solid #e1e4e8; border-radius:6px; padding:12px; margin:0; line-height:1.45;"></pre>
       </div>
 
+      <div class="card" id="tgdTablesSection" hidden style="margin-top:12px;">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <div style="font-weight:600;">TGD C Structure Tables</div>
+          <button id="copyTGDTables">Copy</button>
+        </div>
+        <div id="tgdTablesMeta" class="muted" style="font-size:11px; margin-bottom:6px;"></div>
+        <pre id="tgdTableCode" style="font-family:'Cascadia Code','Consolas','Courier New',monospace; font-size:11px; white-space:pre; overflow:auto; max-height:600px; background:#f6f8fa; border:1px solid #e1e4e8; border-radius:6px; padding:12px; margin:0; line-height:1.45;"></pre>
+      </div>
+
       
     </div>
 `
@@ -246,6 +255,28 @@
               'Y (km)', 'Ydot (km/s)', 'Yddot (km/s^2)', 'Age/Info',
               'Z (km)', 'Zdot (km/s)', 'Zddot (km/s^2)', 'Spare'
             ], kind: 'GLO' };
+          }
+          if (letter === 'E') {
+            return { names: [
+              'IODnav','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+              'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+              'Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+              'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+              'IDOT (rad/s)','Data sources','Week','SISA',
+              'BGD E5a/E1 (s)','BGD E5b/E1 (s)','TxTime (s)',
+              'Spare1','Spare2','Spare3','Spare4','Spare5'
+            ], kind: 'NAV' };
+          }
+          if (letter === 'C') {
+            return { names: [
+              'AODE','Crs (m)','DeltaN (rad/s)','M0 (rad)',
+              'Cuc (rad)','e','Cus (rad)','sqrtA (m^0.5)',
+              'Toe (s)','Cic (rad)','Omega0 (rad)','Cis (rad)',
+              'i0 (rad)','Crc (m)','omega (rad)','OmegaDot (rad/s)',
+              'IDOT (rad/s)','Data sources','Week','URA (m)',
+              'SatH1','TGD1 (s)','TGD2 (s)','Spare1',
+              'Spare2','Spare3','Spare4','Spare5'
+            ], kind: 'NAV' };
           }
           return { names: [
             // 28
@@ -679,29 +710,44 @@
         const sats = data && data.sats;
         if (!sats) { el.hidden = true; return; }
 
-        const hasGpsCnav  = Object.keys(sats).some(id => id[0] === 'G' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
-        const hasQzssCnav  = Object.keys(sats).some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
-        const hasQzssCnav2 = Object.keys(sats).some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV2'));
-        if (!hasGpsCnav && !hasQzssCnav && !hasQzssCnav2) { el.hidden = true; return; }
+        function satHasParam(id, paramNames) {
+          const entry = sats[id];
+          if (!entry || !Array.isArray(entry.epochs)) return false;
+          return entry.epochs.some(ep => ep && ep.params && paramNames.some(name => Number.isFinite(ep.params[name])));
+        }
+
+        const satIds = Object.keys(sats);
+        const hasGpsCnav = satIds.some(id => id[0] === 'G' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
+        const hasQzssCnav = satIds.some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV'));
+        const hasQzssCnav2 = satIds.some(id => id[0] === 'J' && sats[id].msgTypes && sats[id].msgTypes.includes('CNAV2'));
+        const hasBdsCnav1 = satIds.some(id => id[0] === 'C' && satHasParam(id, ['ISC_B1Cd (s)']));
+        const hasBdsCnav2 = satIds.some(id => id[0] === 'C' && satHasParam(id, ['ISC_B2ad (s)']));
+        const hasGalBgd = satIds.some(id => id[0] === 'E' && satHasParam(id, ['BGD E5a/E1 (s)', 'BGD E5b/E1 (s)']));
+        if (!hasGpsCnav && !hasQzssCnav && !hasQzssCnav2 && !hasBdsCnav1 && !hasBdsCnav2 && !hasGalBgd) { el.hidden = true; return; }
         el.hidden = false;
 
-        const SCALE = Math.pow(2, 35); // 2^35: inverse of 2^(-35) LSB scale
+        const SCALE_2_NEG34 = Math.pow(2, 34); // inverse of 2^(-34) seconds/LSB
+        const SCALE_2_NEG35 = Math.pow(2, 35); // inverse of 2^(-35) seconds/LSB
+        const SCALE_2_NEG32 = Math.pow(2, 32); // inverse of 2^(-32) seconds/LSB
 
-        function getLatestParam(satId, msgType, paramName) {
+        function getLatestParam(satId, msgTypes, paramName) {
           const entry = sats[satId];
           if (!entry || !Array.isArray(entry.epochs)) return null;
+          const types = Array.isArray(msgTypes) ? msgTypes : [msgTypes];
           for (let i = entry.epochs.length - 1; i >= 0; i--) {
             const ep = entry.epochs[i];
-            if (ep && ep.msgType === msgType && ep.params && Number.isFinite(ep.params[paramName]))
+            if (!ep || !ep.params) continue;
+            const typeOk = types.some(t => t == null || t === '' || ep.msgType === t);
+            if (typeOk && Number.isFinite(ep.params[paramName]))
               return ep.params[paramName];
           }
           return null;
         }
 
-        function extractIsc(satId, msgType, paramName) {
-          const v = getLatestParam(satId, msgType, paramName);
+        function extractScaled(satId, msgTypes, paramName, scale) {
+          const v = getLatestParam(satId, msgTypes, paramName);
           if (v == null) return { intVal: 0, actual: null };
-          return { intVal: Math.round(v * SCALE), actual: v };
+          return { intVal: Math.round(v * scale), actual: v };
         }
 
         function fmtSci(v) {
@@ -732,17 +778,33 @@
           return lines.join('\n');
         }
 
-        const GPS_GROUPS = [[1,5],[6,10],[11,15],[16,20],[21,25],[26,30],[31,32]];
-        const QZS_GROUPS = [[1,5],[6,8]];
-        const GPS_MAX = 32, QZS_MAX = 8;
+        function makeGroups(max, size) {
+          const groups = [];
+          for (let from = 1; from <= max; from += size) groups.push([from, Math.min(max, from + size - 1)]);
+          return groups;
+        }
+
+        const GPS_MAX = 32, QZS_MAX = 8, BDS_MAX = 63, GAL_MAX = 36;
+        const GPS_GROUPS = makeGroups(GPS_MAX, 5);
+        const QZS_GROUPS = makeGroups(QZS_MAX, 5);
+        const BDS_GROUPS = makeGroups(BDS_MAX, 5);
+        const GAL_GROUPS = makeGroups(GAL_MAX, 5);
 
         function buildGps(paramName, msgType) {
           return Array.from({length: GPS_MAX}, (_, i) =>
-            extractIsc(`G${String(i+1).padStart(2,'0')}`, msgType, paramName));
+            extractScaled(`G${String(i+1).padStart(2,'0')}`, msgType, paramName, SCALE_2_NEG35));
         }
         function buildQzs(paramName, msgType) {
           return Array.from({length: QZS_MAX}, (_, i) =>
-            extractIsc(`J${String(i+1).padStart(2,'0')}`, msgType, paramName));
+            extractScaled(`J${String(i+1).padStart(2,'0')}`, msgType, paramName, SCALE_2_NEG35));
+        }
+        function buildBds(paramName, msgType) {
+          return Array.from({length: BDS_MAX}, (_, i) =>
+            extractScaled(`C${String(i+1).padStart(2,'0')}`, msgType, paramName, SCALE_2_NEG34));
+        }
+        function buildGal(paramName) {
+          return Array.from({length: GAL_MAX}, (_, i) =>
+            extractScaled(`E${String(i+1).padStart(2,'0')}`, ['INAV', 'FNAV', ''], paramName, SCALE_2_NEG32));
         }
 
         const fileInfo = fileNameEl && fileNameEl.textContent ? fileNameEl.textContent : 'N/A';
@@ -753,15 +815,20 @@
           if (hasGpsCnav)   parts.push('GPS CNAV');
           if (hasQzssCnav)  parts.push('QZSS CNAV');
           if (hasQzssCnav2) parts.push('QZSS CNAV2');
-          metaEl.textContent = `Source: ${fileInfo} \u2022 Generated: ${now} \u2022 Scale: 2^(\u221235) s/LSB \u2022 Data: ${parts.join(', ')}`;
+          if (hasBdsCnav1)  parts.push('BeiDou CNAV1');
+          if (hasBdsCnav2)  parts.push('BeiDou CNAV2');
+          if (hasGalBgd)    parts.push('Galileo BGD');
+          metaEl.textContent = `Source: ${fileInfo} \u2022 Generated: ${now} \u2022 Scales: GPS/QZSS ISC 2^(\u221235), BeiDou ISC 2^(\u221234), Galileo BGD 2^(\u221232) s/LSB \u2022 Data: ${parts.join(', ')}`;
         }
 
         const out = [];
         out.push('/*');
         out.push(` * ISC tables extracted from: ${fileInfo}`);
         out.push(` * Generated: ${now}`);
-        out.push(` * Scale: 2^(-35) seconds/LSB  (_ISCSCALE_GPS_CNAV = -35)`);
-        out.push(' * Get GPS CNAV Ephemeris e.g. EPH G06 CNAV');
+        out.push(` * GPS/QZSS ISC scale: 2^(-35) seconds/LSB  (_ISCSCALE_GPS_CNAV = -35)`);
+        out.push(` * BeiDou ISC scale: 2^(-34) seconds/LSB`);
+        out.push(` * Galileo BGD scale: 2^(-32) seconds/LSB`);
+        out.push(' * Get RINEX 4 ephemeris e.g. EPH G06 CNAV, EPH C19 CNAV1, EPH E12 INAV');
         out.push(' */');
         out.push('');
 
@@ -792,6 +859,153 @@
           out.push(genCArray('const int16_t', '_qzs_iscl5q', 'NQZSS_MAX', buildQzs('ISC_L5Q5 (s)', 'CNAV'), QZS_GROUPS, clamp16));
           out.push('');
         }
+
+        if (hasBdsCnav1) {
+          out.push(genCArray('const int16_t', '_bds_iscb1cd', 'NBDS_MAX', buildBds('ISC_B1Cd (s)', 'CNAV1'), BDS_GROUPS, clamp16,
+            '// Extracted from BeiDou CNAV1 e.g. EPH C19 CNV1'));
+          out.push('');
+        }
+
+        if (hasBdsCnav2) {
+          out.push(genCArray('const int16_t', '_bds_iscb2ad', 'NBDS_MAX', buildBds('ISC_B2ad (s)', 'CNAV2'), BDS_GROUPS, clamp16,
+            '// Extracted from BeiDou CNAV2 e.g. EPH C19 CNV2'));
+          out.push('');
+        }
+
+        if (hasGalBgd) {
+          out.push(genCArray('const int16_t', '_gal_bgde5ae1', 'NGAL_MAX', buildGal('BGD E5a/E1 (s)'), GAL_GROUPS, clamp16,
+            '// Extracted from Galileo INAV/FNAV BGD'));
+          out.push('');
+          out.push(genCArray('const int16_t', '_gal_bgde5be1', 'NGAL_MAX', buildGal('BGD E5b/E1 (s)'), GAL_GROUPS, clamp16));
+          out.push('');
+        }
+
+        codeEl.textContent = out.join('\n');
+
+        if (copyBtn) {
+          copyBtn.onclick = () => {
+            const text = codeEl.textContent;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(() => {
+                copyBtn.textContent = 'Copied!';
+                setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+              }).catch(() => fallbackCopy(text));
+            } else { fallbackCopy(text); }
+            function fallbackCopy(t) {
+              const ta = document.createElement('textarea');
+              ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+              document.body.appendChild(ta); ta.select();
+              try { document.execCommand('copy'); } catch(e) {}
+              document.body.removeChild(ta);
+              copyBtn.textContent = 'Copied!';
+              setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+            }
+          };
+        }
+      }
+
+      // ---- TGD C Structure Table Generation ----
+      function renderTGDTables(data) {
+        const el = document.getElementById('tgdTablesSection');
+        const codeEl = document.getElementById('tgdTableCode');
+        const metaEl = document.getElementById('tgdTablesMeta');
+        const copyBtn = document.getElementById('copyTGDTables');
+        if (!el || !codeEl) return;
+
+        const sats = data && data.sats;
+        if (!sats) { el.hidden = true; return; }
+
+        function satHasParam(id, paramNames) {
+          const entry = sats[id];
+          if (!entry || !Array.isArray(entry.epochs)) return false;
+          return entry.epochs.some(ep => ep && ep.msgType === 'CNAV1' && ep.params && paramNames.some(name => Number.isFinite(ep.params[name])));
+        }
+
+        const satIds = Object.keys(sats);
+        const hasBdsCnav1Tgd = satIds.some(id => id[0] === 'C' && satHasParam(id, ['TGD_B1Cp (s)', 'TGD_B2ap (s)']));
+        if (!hasBdsCnav1Tgd) { el.hidden = true; return; }
+        el.hidden = false;
+
+        const SCALE_2_NEG34 = Math.pow(2, 34); // inverse of 2^(-34) seconds/LSB
+
+        function getLatestParam(satId, paramName) {
+          const entry = sats[satId];
+          if (!entry || !Array.isArray(entry.epochs)) return null;
+          for (let i = entry.epochs.length - 1; i >= 0; i--) {
+            const ep = entry.epochs[i];
+            if (ep && ep.msgType === 'CNAV1' && ep.params && Number.isFinite(ep.params[paramName]))
+              return ep.params[paramName];
+          }
+          return null;
+        }
+
+        function extractScaled(satId, paramName) {
+          const v = getLatestParam(satId, paramName);
+          if (v == null) return { intVal: 0, actual: null };
+          return { intVal: Math.round(v * SCALE_2_NEG34), actual: v };
+        }
+
+        function fmtSci(v) {
+          if (v == null || !Number.isFinite(v)) return '0.000000000000e+0';
+          if (v === 0) return '0.000000000000e+0';
+          return v.toExponential(12);
+        }
+
+        function clamp16(v) { return Math.max(-32768, Math.min(32767, v)); }
+
+        function genCArray(typeStr, varName, sizeConst, entries, groups, prefixComment) {
+          const lines = [];
+          if (prefixComment) lines.push(prefixComment);
+          lines.push('__STATIC_MAYBE_UNUSED');
+          lines.push(`${typeStr} ${varName}[${sizeConst}] =`);
+          lines.push('{');
+          for (const [from, to] of groups) {
+            lines.push(`  ///< SV ${from} ~ ${to}`);
+            const parts = [];
+            for (let sv = from; sv <= to; sv++) {
+              const { intVal, actual } = entries[sv - 1];
+              parts.push(`${clamp16(intVal)} /* SV ${sv}: ${fmtSci(actual)} */`);
+            }
+            lines.push('  ' + parts.join(', ') + ',');
+          }
+          lines.push('};');
+          return lines.join('\n');
+        }
+
+        function makeGroups(max, size) {
+          const groups = [];
+          for (let from = 1; from <= max; from += size) groups.push([from, Math.min(max, from + size - 1)]);
+          return groups;
+        }
+
+        const BDS_MAX = 63;
+        const BDS_GROUPS = makeGroups(BDS_MAX, 5);
+        function buildBds(paramName) {
+          return Array.from({length: BDS_MAX}, (_, i) =>
+            extractScaled(`C${String(i+1).padStart(2,'0')}`, paramName));
+        }
+
+        const fileInfo = fileNameEl && fileNameEl.textContent ? fileNameEl.textContent : 'N/A';
+        const now = new Date().toISOString().slice(0, 10);
+
+        if (metaEl) {
+          metaEl.textContent = `Source: ${fileInfo} \u2022 Generated: ${now} \u2022 Scale: BeiDou TGD 2^(\u221234) s/LSB \u2022 Data: BeiDou CNAV1 TGD_B1Cp/TGD_B2ap`;
+        }
+
+        const out = [];
+        out.push('/*');
+        out.push(` * TGD tables extracted from: ${fileInfo}`);
+        out.push(` * Generated: ${now}`);
+        out.push(` * BeiDou TGD scale: 2^(-34) seconds/LSB`);
+        out.push(' * Get RINEX 4 ephemeris e.g. EPH C19 CNV1');
+        out.push(' */');
+        out.push('');
+        out.push(genCArray('const int16_t', '_nvbkup_bds_tgdb1cp', 'NBDS_MAX', buildBds('TGD_B1Cp (s)'), BDS_GROUPS,
+          '// Extracted from BeiDou CNAV1 TGD_B1Cp (s) e.g. EPH C19 CNV1'));
+        out.push('');
+        out.push(genCArray('const int16_t', '_nvbkup_bds_tgdb2ap', 'NBDS_MAX', buildBds('TGD_B2ap (s)'), BDS_GROUPS,
+          '// Extracted from BeiDou CNAV1 TGD_B2ap (s) e.g. EPH C19 CNV1'));
+        out.push('');
 
         codeEl.textContent = out.join('\n');
 
@@ -834,6 +1048,7 @@
         updateSummaryForSat(satSelect.value);
         updateStoSection(data);
         renderCTables(data);
+        renderTGDTables(data);
       }
 
       function updateStoSection(data){
